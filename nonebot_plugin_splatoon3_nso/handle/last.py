@@ -1,9 +1,10 @@
 from datetime import datetime as dt, timedelta
 
 from .b_or_c_evaluate_text import get_evaluate_text
+from .b_or_c_json import get_battle_json, get_coop_json
 from .battle import get_battle_msg_md
 from .coop import get_coop_msg_md
-from .send_msg import bot_send, bot_send_nso_md, bot_mixed_send
+from .send_msg import bot_send, bot_send_nso_md, bot_mixed_send, bot_send_json
 from .utils import _check_session_handler, get_game_sp_id_and_name, get_battle_time_or_coop_time, get_event_info, \
     get_qq_user_name
 from .. import plugin_config
@@ -16,7 +17,7 @@ from ..s3s.utils import SPLATNET3_URL
 from ..utils.bot import *
 
 matcher_last = on_regex(
-    r"^[\/.,，。]?last(?:[ ]*((?:battle|b|coop|c|equip|e|image|i|screenshot|ss|mask|m|\d+)(?:[ ]*(?:battle|b|coop|c|equip|e|image|i|screenshot|ss|mask|m|\d+))*))?[ ]?$",
+    r"^[\/.,，。]?last(?:[ ]*((?:battle|b|coop|c|equip|e|image|i|screenshot|ss|mask|m|json|j|\d+)(?:[ ]*(?:battle|b|coop|c|equip|e|image|i|screenshot|ss|mask|m|json|j|\d+))*))?[ ]?$",
     priority=10, block=True)
 
 
@@ -34,6 +35,7 @@ async def last(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
     get_screenshot = False
     get_image = False
     mask = False
+    as_json = False
     idx = 0
     cmd_message = str(re_tuple[0] or "").strip()
     logger.debug(f'last: {cmd_message}')
@@ -55,11 +57,18 @@ async def last(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
             get_screenshot = True
         if 'm' in cmd_lst or 'mask' in cmd_lst:
             mask = True
+        if 'j' in cmd_lst or 'json' in cmd_lst:
+            as_json = True
         for cmd in cmd_lst:
             if cmd.isdigit():
                 # 数字索引
                 idx = min(49, max(0, int(cmd) - 1))
                 break
+
+    if as_json:
+        # json模式输出结构化数据，不支持截图与装备
+        get_screenshot = False
+        get_equip = False
 
     image_width = 760
     if get_screenshot:
@@ -76,7 +85,15 @@ async def last(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
                                                                         get_coop=get_coop,
                                                                         get_equip=get_equip,
                                                                         idx=idx,
-                                                                        get_screenshot=get_screenshot, mask=mask)
+                                                                        get_screenshot=get_screenshot, mask=mask,
+                                                                        as_json=as_json)
+    if isinstance(msg, dict):
+        # json模式
+        evaluate_text = await get_evaluate_text(user_id, get_battle, detail)
+        msg["evaluate"] = evaluate_text or None
+        await bot_send_json(bot, event, msg)
+        return
+
     # 是对战还是打工
     if get_battle:
         b_str = "对战"
@@ -113,8 +130,10 @@ async def last(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
 
 async def get_last_battle_or_coop(bot, event, for_push=False, get_battle=False, get_coop=False,
                                   get_equip=False,
-                                  idx=0, get_screenshot=False, mask=False, get_player_code_idx=0):
-    """获取最近全部对战或打工数据"""
+                                  idx=0, get_screenshot=False, mask=False, get_player_code_idx=0, as_json=False):
+    """获取最近全部对战或打工数据
+    as_json为True时，返回的msg为结构化数据dict而不是md文本(出错时仍为错误提示文本)
+    """
     platform = bot.adapter.get_name()
     user_id = event.get_user_id()
     user = dict_get_or_set_user_info(platform, user_id)
@@ -264,7 +283,7 @@ async def get_last_battle_or_coop(bot, event, for_push=False, get_battle=False, 
             return battle_id, b_info, True, is_playing
         msg, detail = await get_last_msg(splatoon, battle_id, b_info, idx=idx, is_battle=True, get_equip=get_equip,
                                          get_screenshot=get_screenshot, mask=mask,
-                                         get_player_code_idx=get_player_code_idx)
+                                         get_player_code_idx=get_player_code_idx, as_json=as_json)
         if get_player_code_idx:
             # 为top提供服务
             return msg
@@ -275,16 +294,18 @@ async def get_last_battle_or_coop(bot, event, for_push=False, get_battle=False, 
             # 打工id，打工详情，是对战，是否游玩中
             return coop_id, coop_info, False, is_playing
         msg, detail = await get_last_msg(splatoon, coop_id, coop_info, idx=idx, is_battle=False, get_equip=get_equip,
-                                         get_screenshot=get_screenshot, mask=mask)
+                                         get_screenshot=get_screenshot, mask=mask, as_json=as_json)
         return get_battle, detail, msg, is_playing
 
 
 async def get_last_msg(splatoon: Splatoon, _id, extra_info, idx=0, is_battle=True, get_equip=False,
                        get_screenshot=False, mask=False,
-                       push_statistics=None, get_player_code_idx: int = 0):
-    # 获取最后对战或打工的md文本
+                       push_statistics=None, get_player_code_idx: int = 0, as_json=False):
+    # 获取最后对战或打工的md文本，as_json为True时返回结构化数据dict
     battle_detail = None
     coop_detail = None
+    if as_json:
+        get_screenshot = False
     try:
         if is_battle:
             if get_screenshot:
@@ -339,8 +360,12 @@ async def get_last_msg(splatoon: Splatoon, _id, extra_info, idx=0, is_battle=Tru
             game_sp_id, game_name = get_game_sp_id_and_name(p)
             splatoon.set_user_info(game_sp_id=game_sp_id, game_name=game_name)
 
-            msg = await get_battle_msg_md(extra_info, battle_detail, idx=idx, splatoon=splatoon, get_equip=get_equip,
-                                          mask=mask, push_statistics=push_statistics)
+            if as_json:
+                msg = await get_battle_json(extra_info, battle_detail, idx=idx, splatoon=splatoon, mask=mask,
+                                            push_statistics=push_statistics)
+            else:
+                msg = await get_battle_msg_md(extra_info, battle_detail, idx=idx, splatoon=splatoon,
+                                              get_equip=get_equip, mask=mask, push_statistics=push_statistics)
         else:
             if get_screenshot:
                 try:
@@ -370,8 +395,12 @@ async def get_last_msg(splatoon: Splatoon, _id, extra_info, idx=0, is_battle=Tru
             game_sp_id, game_name = get_game_sp_id_and_name(p['player'])
             splatoon.set_user_info(game_sp_id=game_sp_id, game_name=game_name)
 
-            msg = await get_coop_msg_md(extra_info, coop_detail, coop_defeat, mask=mask, splatoon=splatoon,
-                                        push_statistics=push_statistics)
+            if as_json:
+                msg = get_coop_json(extra_info, coop_detail, coop_defeat, mask=mask,
+                                    push_statistics=push_statistics)
+            else:
+                msg = await get_coop_msg_md(extra_info, coop_detail, coop_defeat, mask=mask, splatoon=splatoon,
+                                            push_statistics=push_statistics)
 
     except Exception as e:
         logger.exception(e)

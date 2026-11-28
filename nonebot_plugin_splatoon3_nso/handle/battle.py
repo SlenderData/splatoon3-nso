@@ -92,60 +92,19 @@ async def get_battle_msg_md(b_info, battle_detail, get_equip=False, idx=0, splat
     str_open_power = ""
     str_max_open_power = ""
     last_power = ""
-    if (not mask and
-            ((battle_detail.get('bankaraMatch') or {}).get('mode') == 'OPEN' or
-             battle_detail.get('leagueMatch') or
-             mode == "FEST")):
-        open_power = ((battle_detail.get('bankaraMatch') or {}).get('bankaraPower') or {}).get('power') or 0
-        if battle_detail.get('leagueMatch'):
-            open_power = battle_detail['leagueMatch'].get('myLeaguePower') or 0
-        if mode == "FEST":
-            open_power = (battle_detail.get('festMatch') or {}).get('myFestPower') or 0
-
-        if open_power:
+    if not mask:
+        power_info = await get_open_power_info(battle_detail, splatoon=splatoon, push_statistics=push_statistics)
+        if power_info:
+            open_power = power_info["power"]
+            last_power = power_info["last_power"]
+            max_open_power = power_info["max_power"]
             # 蛮颓开放
             str_open_power = f"战力: {open_power:.2f}"
-            # push_st = {}
-            max_open_power = 0
-
-            last_power = None
-            if push_statistics:
-                # 统计置分
-                max_open_power = push_statistics.battle.max_open_power
-                max_open_power = max(max_open_power, open_power)
-                last_power = push_statistics.battle.open_power
-            get_prev = False
-            # 获取过去一局数据
-            if not last_power:
-                get_prev = True
-                prev_id = (battle_detail.get('previousHistoryDetail') or {}).get('id')
-                if splatoon:
-                    # 查询上一局数据
-                    prev_info = await splatoon.get_battle_detail(prev_id, multiple=True)
-                    if prev_info:
-                        prev_detail = prev_info.get('data', {}).get('vsHistoryDetail') or {}
-                        prev_open_power = ((prev_detail.get('bankaraMatch') or {}).get('bankaraPower') or {}).get(
-                            'power') or 0
-                        if prev_detail and not prev_open_power:
-                            prev_open_power = (prev_detail.get('leagueMatch') or {}).get('myLeaguePower') or 0
-                        if mode == 'FEST' and prev_detail and not prev_open_power:
-                            prev_open_power = (prev_detail.get('festMatch') or {}).get('myFestPower') or 0
-                        if prev_open_power:
-                            last_power = prev_open_power
-
             if last_power:
                 diff = open_power - last_power
                 str_open_power = f"分数: ({diff:+.2f}) {open_power:.2f}"
-            if push_statistics:
-                if max_open_power and not get_prev:
-                    str_max_open_power = f', 最高分数: {max_open_power:.2f}'
-                push_statistics.battle.open_power = open_power
-                push_statistics.battle.max_open_power = max_open_power
-
-                # 开放重新定分置零
-                if (not open_power) and (judgement != "DRAW") and push_statistics.battle.max_open_power:
-                    push_statistics.battle.open_power = 0
-                    push_statistics.battle.max_open_power = 0
+            if push_statistics and max_open_power and not power_info["from_prev"]:
+                str_max_open_power = f', 最高分数: {max_open_power:.2f}'
 
     title += "##### "
     str_open_power_inline = ''
@@ -221,6 +180,59 @@ async def get_battle_msg_md(b_info, battle_detail, get_equip=False, idx=0, splat
     title += "\n"
     msg = f"{title}{body}{footer}"
     return msg
+
+
+async def get_open_power_info(battle_detail, splatoon: Splatoon = None, push_statistics: PushStatistics = None):
+    """获取开放/活动/祭典战力及上一局战力，push期间会同步更新push统计
+    没有战力时返回None，否则返回 {"power", "last_power", "max_power", "from_prev"}
+    from_prev为True表示last_power是额外查询上一局对战得到的(而不是push统计中记录的)
+    """
+    mode = battle_detail['vsMode']['mode']
+    if not ((battle_detail.get('bankaraMatch') or {}).get('mode') == 'OPEN' or
+            battle_detail.get('leagueMatch') or
+            mode == "FEST"):
+        return None
+
+    open_power = ((battle_detail.get('bankaraMatch') or {}).get('bankaraPower') or {}).get('power') or 0
+    if battle_detail.get('leagueMatch'):
+        open_power = battle_detail['leagueMatch'].get('myLeaguePower') or 0
+    if mode == "FEST":
+        open_power = (battle_detail.get('festMatch') or {}).get('myFestPower') or 0
+    if not open_power:
+        return None
+
+    max_open_power = 0
+    last_power = None
+    if push_statistics:
+        # 统计置分
+        max_open_power = push_statistics.battle.max_open_power
+        max_open_power = max(max_open_power, open_power)
+        last_power = push_statistics.battle.open_power
+    get_prev = False
+    # 获取过去一局数据
+    if not last_power:
+        get_prev = True
+        prev_id = (battle_detail.get('previousHistoryDetail') or {}).get('id')
+        if splatoon:
+            # 查询上一局数据
+            prev_info = await splatoon.get_battle_detail(prev_id, multiple=True)
+            if prev_info:
+                prev_detail = prev_info.get('data', {}).get('vsHistoryDetail') or {}
+                prev_open_power = ((prev_detail.get('bankaraMatch') or {}).get('bankaraPower') or {}).get(
+                    'power') or 0
+                if prev_detail and not prev_open_power:
+                    prev_open_power = (prev_detail.get('leagueMatch') or {}).get('myLeaguePower') or 0
+                if mode == 'FEST' and prev_detail and not prev_open_power:
+                    prev_open_power = (prev_detail.get('festMatch') or {}).get('myFestPower') or 0
+                if prev_open_power:
+                    last_power = prev_open_power
+
+    if push_statistics:
+        push_statistics.battle.open_power = open_power
+        push_statistics.battle.max_open_power = max_open_power
+
+    return {"power": open_power, "last_power": last_power or None, "max_power": max_open_power,
+            "from_prev": get_prev}
 
 
 async def get_row_user_equip(k_idx, p):

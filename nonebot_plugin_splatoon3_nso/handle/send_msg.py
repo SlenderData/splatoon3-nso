@@ -1,3 +1,5 @@
+import json
+
 from .qq_md import nso_general_md, login_md, c2c_login_md, push_md, more_nso_help_md, report_md, new_user_added_md, \
     full_message_check_md, admin_help_md
 from ..utils import DIR_RESOURCE, get_msg_id, get_time_now_china, trigger_with_probability, get_image_size
@@ -206,6 +208,27 @@ async def bot_send(bot: Bot, event: Event, message: str | bytes = "", file_name=
         if isinstance(bot, QQ_Bot):
             message = message.replace("```", "").replace("\_", "_").strip().strip("`")
         await send_msg(bot, event, message, file_name=file_name, skip_ad=skip_ad, for_push=for_push)
+
+
+def _get_text_max_len(bot: Bot) -> int:
+    """各平台单条文本消息的安全长度上限"""
+    if isinstance(bot, QQ_Bot):
+        return 1500
+    if isinstance(bot, Dc_Bot):
+        return 1900
+    # telegram 上限4096(按utf-16计)，kook/onebot 更宽松，统一取保守值
+    return 3500
+
+
+async def bot_send_json(bot: Bot, event: Event, data: dict, for_push=False):
+    """以文本形式发送结构化json数据，超出平台单条长度时拆分为多条发送
+    多条消息按顺序拼接即为完整json
+    """
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    max_len = _get_text_max_len(bot)
+    chunks = [text[i:i + max_len] for i in range(0, len(text), max_len)] or [""]
+    for chunk in chunks:
+        await send_msg(bot, event, chunk, skip_ad=True, for_push=for_push)
 
 
 async def bot_send_nso_md(bot: Bot, event: Event, message: str | bytes, user_id: str, image_width=None, skip_ad=False,

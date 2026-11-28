@@ -6,7 +6,7 @@ from .b_or_c_evaluate_text import get_evaluate_text
 from .b_or_c_tools import PushStatistics
 from .cron.stat_ink import sync_stat_ink_func
 from .utils import _check_session_handler, PUSH_INTERVAL
-from .send_msg import bot_send, notify_to_channel, bot_send_push_md
+from .send_msg import bot_send, notify_to_channel, bot_send_push_md, bot_send_json
 from .last import get_last_battle_or_coop, get_last_msg
 from ..config import plugin_config
 from ..s3s.splatoon import Splatoon
@@ -18,7 +18,7 @@ require("nonebot_plugin_apscheduler")
 from nonebot_plugin_apscheduler import scheduler
 
 matcher_start_push = on_regex(
-    r"^[\/.,，。]?(?:start_push|sp|push|start)(?:[ ]*((?:battle|b|coop|c|screenshot|ss|mask|m|fast|f)(?:[ ]*(?:battle|b|coop|c|screenshot|ss|mask|m|fast|f))*))?[ ]?$",
+    r"^[\/.,，。]?(?:start_push|sp|push|start)(?:[ ]*((?:battle|b|coop|c|screenshot|ss|mask|m|fast|f|json|j)(?:[ ]*(?:battle|b|coop|c|screenshot|ss|mask|m|fast|f|json|j))*))?[ ]?$",
     priority=10, block=True)
 
 # push任务状态
@@ -79,6 +79,7 @@ async def start_push(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
     get_screenshot = False
     mask = False
     fast = False
+    as_json = False
     cmd_message = str(re_tuple[0] or "").strip()
     # 筛选参数
     if cmd_message:
@@ -96,11 +97,16 @@ async def start_push(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
             mask = True
         if "f" in cmd_lst or "fast" in cmd_lst:
             fast = True
+        if "j" in cmd_lst or "json" in cmd_lst:
+            as_json = True
+            # json模式输出结构化数据，不支持截图
+            get_screenshot = False
     filters = {"get_battle": get_battle,
                "get_coop": get_coop,
                "get_screenshot": get_screenshot,
                "mask": mask,
                "fast": fast,
+               "as_json": as_json,
                }
     # 看来源是否是群聊
     channel_id = ""
@@ -167,6 +173,8 @@ async def start_push(bot: Bot, event: Event, re_tuple: Tuple = RegexGroup()):
             filters_str1 += "截图"
         if mask:
             filters_str1 += "打码"
+        if as_json:
+            filters_str1 += "json"
 
         filters_str2 = "对战或打工"
         if get_battle:
@@ -271,6 +279,7 @@ async def push_latest_battle(bot_id: str, event: Event, job_data: dict, filters:
     get_coop = filters["get_coop"]
     get_screenshot = filters["get_screenshot"]
     mask = filters["mask"]
+    as_json = filters.get("as_json", False)
 
     with is_running_lock:
         if is_running_dict.get(msg_id, False):
@@ -365,14 +374,19 @@ async def push_latest_battle(bot_id: str, event: Event, job_data: dict, filters:
 
         msg, detail = await get_last_msg(splatoon, battle_id, _info, is_battle=is_battle,
                                          push_statistics=push_statistics,
-                                         get_screenshot=get_screenshot, mask=mask)
+                                         get_screenshot=get_screenshot, mask=mask, as_json=as_json)
 
         image_width = 680
         evaluate_text = await get_evaluate_text(user_id, is_battle, detail)
-        # 将评价文本也拼接在图片里面
-        if evaluate_text and msg.startswith("#### "):
-            msg += f"</br>小鱿鱿的嘴替或评价是: {evaluate_text}"
-        r = await bot_send(bot, event, message=msg, image_width=image_width, for_push=True)
+        if isinstance(msg, dict):
+            # json模式
+            msg["evaluate"] = evaluate_text or None
+            r = await bot_send_json(bot, event, msg, for_push=True)
+        else:
+            # 将评价文本也拼接在图片里面
+            if evaluate_text and isinstance(msg, str) and msg.startswith("#### "):
+                msg += f"</br>小鱿鱿的嘴替或评价是: {evaluate_text}"
+            r = await bot_send(bot, event, message=msg, image_width=image_width, for_push=True)
 
         # tg撤回上一条push的消息
         if channel_id and r:
